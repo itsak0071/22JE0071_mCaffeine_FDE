@@ -1,0 +1,16 @@
+.env
+venv/
+__pycache__/
+*.pyc
+.pytest_cache/
+cookies.txt
+.DS_Store
+
+venv/
+.venv/
+.env
+.env.*
+!.env.example
+__pycache__/
+*.pyc
+.DS_Store
