@@ -142,5 +142,5 @@ Scripts that check a running app (they prompt for passwords and leave test POs b
 - Free tiers: Render and Neon sleep when idle. Supabase may pause an inactive project; restore it from its dashboard.
 
 ## AI assistance
-Built with help from Claude (Anthropic): planning, code, tests and debugging. The session export is in `/ai-session/`.
+Built with help from Claude (Anthropic): planning, code, tests and debugging. `/ai-session/` holds only a PARTIAL transcript, copied by hand from the page because I did not get a usable data export in time. It starts at the sample 2 live test.
 Inline autocomplete: Not used.
