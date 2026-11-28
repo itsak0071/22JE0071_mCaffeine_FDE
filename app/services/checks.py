@@ -52,32 +52,48 @@ def line_total_calculated(lines) -> int | None:
     return sum(totals)
 
 
-def submit_problems(po, lines) -> list[str]:
+def find_problems(po, lines) -> list[tuple[tuple, str]]:
+    """Each problem comes with the form fields to highlight."""
     problems = []
-    for label, value in (
-        ("PO number", po.po_number),
-        ("PO date", po.po_date),
-        ("Vendor name", po.vendor_name),
-        ("PO total", po.document_total_paise),
+    for key, label, value in (
+        ("po_number", "PO number", po.po_number),
+        ("po_date", "PO date", po.po_date),
+        ("vendor_name", "Vendor name", po.vendor_name),
+        ("document_total", "PO total", po.document_total_paise),
     ):
         if value is None or value == "":
-            problems.append(f"{label} is required.")
+            problems.append(((key,), f"{label} is required."))
     if po.document_total_paise is not None and po.document_total_paise <= 0:
-        problems.append("PO total must be more than zero.")
+        problems.append((("document_total",), "PO total must be more than zero."))
 
     for number, line in enumerate(lines, start=1):
+        fields = ("quantity", "unit_price", "line_total")
+        keys = tuple(f"{number}.{name}" for name in fields)
         values = (line.quantity, line.unit_price_paise, line.line_total_paise)
         if any(value is None for value in values):
-            problems.append(f"Line {number}: quantity, price and total are required.")
+            missing = tuple(k for k, v in zip(keys, values) if v is None)
+            problems.append(
+                (missing, f"Line {number}: quantity, price and total are required.")
+            )
             continue
         if line.quantity <= 0 or line.unit_price_paise <= 0:
-            problems.append(f"Line {number}: quantity and price must be positive.")
+            problems.append(
+                (keys[:2], f"Line {number}: quantity and price must be positive.")
+            )
         expected = line.quantity * line.unit_price_paise
         if abs(expected - line.line_total_paise) > TOLERANCE_PAISE:
-            problems.append(f"Line {number}: quantity × price differs from line total.")
+            problems.append(
+                (keys, f"Line {number}: quantity × price differs from line total.")
+            )
 
     calculated = line_total_calculated(lines)
     if calculated is not None and po.document_total_paise is not None:
         if abs(calculated - po.document_total_paise) > TOLERANCE_PAISE:
-            problems.append("The line totals do not add up to the PO total.")
+            problems.append(
+                (("document_total",), "The line totals do not add up to the PO total.")
+            )
     return problems
+
+
+def submit_problems(po, lines) -> list[str]:
+    return [message for _, message in find_problems(po, lines)]

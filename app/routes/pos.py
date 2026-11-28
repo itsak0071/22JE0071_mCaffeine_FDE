@@ -21,8 +21,10 @@ from app.access import (
 from app.db import get_session
 from app.models import History, PurchaseOrder, User
 from app.routes.auth import form_data
+from app.services.extract import read_pdf_text
 from app.services import storage, workflow
 from app.services.checks import (
+    find_problems,
     line_total_calculated,
     parse_date,
     parse_money,
@@ -107,7 +109,36 @@ def plain_amount(paise: int | None) -> str:
     return "" if paise is None else f"{paise // 100}.{paise % 100:02d}"
 
 
-def show_form(request, user, action, typed, lines, version=None, error=None, code=200):
+def unreadable_fields(typed: dict, lines: list[dict]) -> list[tuple[tuple, str]]:
+    """Which typed values cannot be parsed, so the form can highlight them."""
+    checks = [("po_date", "PO date", typed.get("po_date"), parse_date)]
+    checks.append(
+        ("document_total", "PO total", typed.get("document_total"), parse_money)
+    )
+    for number, row in enumerate(lines, start=1):
+        for name, parser in (
+            ("quantity", parse_quantity),
+            ("unit_price", parse_money),
+            ("line_total", parse_money),
+        ):
+            label = f"Line {number} {name.replace('_', ' ')}"
+            checks.append((f"{number}.{name}", label, row.get(name), parser))
+    found = []
+    for key, label, text, parser in checks:
+        if text:
+            try:
+                parser(text)
+            except ValueError as exc:
+                found.append(((key,), f"{label} {exc}."))
+    return found
+
+
+def show_form(
+    request, user, action, typed, lines, version=None, error=None, code=200,
+    problems=(), notes=(), notice=None, po_id=None,
+):
+    if code == 400 and not problems:
+        problems = unreadable_fields(typed, lines)
     blank = dict.fromkeys(LINE_FIELDS, "")
     rows = lines + [blank] * max(3, 8 - len(lines))
     return page(
@@ -120,6 +151,12 @@ def show_form(request, user, action, typed, lines, version=None, error=None, cod
         rows=rows,
         version=version,
         error=error,
+        problems=[message for _, message in problems],
+        bad={key for keys, _ in problems for key in keys},
+        notes=notes,
+        notice=notice,
+        po_id=po_id,
+        line_count=len(lines),
     )
 
 
@@ -164,6 +201,87 @@ def create_po(
         request, user_view, "/pos", typed, typed_lines,
         error=" ".join(errors), code=400,
     )
+
+
+def limit_upload(request: Request) -> None:
+    """Refuse a huge body before it is read. The file itself is checked again later."""
+    length = request.headers.get("content-length", "")
+    if not (length.isascii() and length.isdigit()):
+        raise HTTPException(411, "The upload size is missing.")
+    if int(length) > storage.MAX_PDF_BYTES + 64 * 1024:
+        raise HTTPException(413, "The PDF must be 5 MB or smaller.")
+
+
+def read_pdf(upload: object) -> tuple[bytes, str]:
+    if not getattr(upload, "filename", ""):
+        raise HTTPException(400, "Choose a PDF file.")
+    data = upload.file.read(storage.MAX_PDF_BYTES + 1)
+    if len(data) > storage.MAX_PDF_BYTES:
+        raise HTTPException(413, "The PDF must be 5 MB or smaller.")
+    # Look at the content. A file name or content type is easy to fake.
+    if not data.startswith(b"%PDF-"):
+        raise HTTPException(400, "That file is not a PDF.")
+    name = "".join(c for c in upload.filename if c.isprintable())
+    return data, name.replace("\\", "/").split("/")[-1][:200] or "document.pdf"
+
+
+def extracted_values(found: dict) -> tuple[dict, list[dict], list[str]]:
+    """Run the text from the PDF through the same parsers as typed input."""
+    fields = {name: [row[name] for row in found["lines"]] for name in LINE_FIELDS}
+    form = FormData(
+        list(found["header"].items())
+        + [(name, value) for name, values in fields.items() for value in values]
+    )
+    header, lines, errors, _, _ = read_form(form)
+    return header, lines, found["warnings"] + errors
+
+
+def upload_page(request, user, error=None, code=200):
+    return page(request, "upload.html", status_code=code, user=user, error=error)
+
+
+# These two must come before /pos/{po_id}, or "upload" would be read as an ID.
+@router.get("/pos/upload")
+def upload_form(request: Request, user: User = Depends(current_user)):
+    require_creator(user)
+    return upload_page(request, user)
+
+
+@router.post("/pos/upload", dependencies=[Depends(limit_upload)])
+def create_from_pdf(
+    request: Request,
+    user: User = Depends(csrf_user),
+    form: FormData = Depends(form_data),
+    session: Session = Depends(get_session),
+):
+    require_creator(user)
+    data, name = read_pdf(form.get("file"))
+    found = read_pdf_text(data)
+    if found is None:
+        header, lines = {}, []
+        source = {
+            "extraction_method": "manual",
+            "original_extraction": {"unreadable": True},
+        }
+    else:
+        header, lines, warnings = extracted_values(found)
+        source = {
+            "extraction_method": "text_layer",
+            # What the PDF said, kept even if the user later corrects the PO.
+            "original_extraction": {**found, "warnings": warnings},
+        }
+    session.rollback()  # hold no database transaction while the upload runs
+    key = f"uploads/{secrets.token_hex(16)}.pdf"
+    storage.upload_pdf(key, data)
+    source.update(file_key=key, file_name=name)
+    try:
+        po_id = workflow.create_po(session, user, header, lines, source)
+    except HTTPException as exc:
+        if exc.detail != workflow.DUPLICATE:
+            raise
+        message = f"{exc.detail} No new PO was created."
+        return upload_page(request, user, message, 409)
+    return RedirectResponse(f"/pos/{po_id}/edit", status_code=303)
 
 
 @router.get("/pos/{po_id}")
@@ -212,6 +330,7 @@ def edit_page(
     require_owner(user, po)
     if po.status not in workflow.EDITABLE:
         raise HTTPException(409, f"Not allowed while the PO is {po.status}.")
+    saved = workflow.load_lines(session, po.id)
     typed = {
         "po_number": po.po_number or "",
         "po_date": po.po_date.strftime("%d-%m-%Y") if po.po_date else "",
@@ -226,9 +345,23 @@ def edit_page(
             "unit_price": plain_amount(line.unit_price_paise),
             "line_total": plain_amount(line.line_total_paise),
         }
-        for line in workflow.load_lines(session, po.id)
+        for line in saved
     ]
-    return show_form(request, user, f"/pos/{po.id}", typed, lines, po.version)
+    found = po.original_extraction or {}
+    notice = None
+    if found.get("unreadable"):
+        notice = (
+            "This PDF can't be read automatically. "
+            "Please type the details by hand."
+        )
+    elif po.extraction_method == "text_layer":
+        notice = "These values were read from the PDF. Compare them with the original."
+    # Highlights describe the saved values, using the same checks as submit.
+    return show_form(
+        request, user, f"/pos/{po.id}", typed, lines, po.version,
+        problems=find_problems(po, saved), notes=found.get("warnings", []),
+        notice=notice, po_id=po.id,
+    )
 
 
 @router.post("/pos/{po_id}")
@@ -248,30 +381,16 @@ def save_po(
             request, user, f"/pos/{po_id}", typed, typed_lines, version,
             error=" ".join(errors), code=400,
         )
-    workflow.edit_po(session, user, po_id, version, header, lines)
+    try:
+        workflow.edit_po(session, user, po_id, version, header, lines)
+    except HTTPException as exc:
+        if exc.detail != workflow.DUPLICATE:
+            raise
+        return show_form(
+            request, user, f"/pos/{po_id}", typed, typed_lines, version, code=409,
+            problems=[(("po_number",), exc.detail)], po_id=po_id,
+        )
     return RedirectResponse(f"/pos/{po_id}", status_code=303)
-
-
-def limit_upload(request: Request) -> None:
-    """Refuse a huge body before it is read. The file itself is checked again later."""
-    length = request.headers.get("content-length", "")
-    if not (length.isascii() and length.isdigit()):
-        raise HTTPException(411, "The upload size is missing.")
-    if int(length) > storage.MAX_PDF_BYTES + 64 * 1024:
-        raise HTTPException(413, "The PDF must be 5 MB or smaller.")
-
-
-def read_pdf(upload: object) -> tuple[bytes, str]:
-    if not getattr(upload, "filename", ""):
-        raise HTTPException(400, "Choose a PDF file.")
-    data = upload.file.read(storage.MAX_PDF_BYTES + 1)
-    if len(data) > storage.MAX_PDF_BYTES:
-        raise HTTPException(413, "The PDF must be 5 MB or smaller.")
-    # Look at the content. A file name or content type is easy to fake.
-    if not data.startswith(b"%PDF-"):
-        raise HTTPException(400, "That file is not a PDF.")
-    name = "".join(c for c in upload.filename if c.isprintable())
-    return data, name.replace("\\", "/").split("/")[-1][:200] or "document.pdf"
 
 
 @router.post("/pos/{po_id}/file", dependencies=[Depends(limit_upload)])

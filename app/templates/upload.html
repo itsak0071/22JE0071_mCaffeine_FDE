@@ -1,0 +1,12 @@
+{% extends "base.html" %}
+{% block content %}
+<h1>Upload a PO PDF</h1>
+{% if error %}<p class="error">{{ error }}</p>{% endif %}
+<p>The tool reads digital PDFs. You can check and correct every value before submitting.</p>
+<form method="post" action="/pos/upload" enctype="multipart/form-data">
+  <input type="hidden" name="csrf_token" value="{{ csrf_token }}">
+  <p><label>PDF (5 MB limit)<br><input type="file" name="file" accept="application/pdf" required></label></p>
+  <button>Upload and read</button>
+</form>
+<p><a href="/pos/new">Or type a PO by hand</a></p>
+{% endblock %}

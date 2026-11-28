@@ -2,24 +2,39 @@
 {% block content %}
 <h1>{% if version %}Edit purchase order{% else %}New purchase order{% endif %}</h1>
 {% if error %}<p class="error">{{ error }}</p>{% endif %}
+{% if notice %}<p><strong>{{ notice }}</strong></p>{% endif %}
+{% if po_id %}<p><a href="/pos/{{ po_id }}/file" target="_blank" rel="noopener">Open the original PDF</a> |
+<a href="/pos/{{ po_id }}">Back to the PO (submit from there)</a></p>{% endif %}
+{% if problems %}
+<div class="error"><strong>Highlighted fields need attention:</strong>
+  <ul>{% for item in problems %}<li>{{ item }}</li>{% endfor %}</ul>
+</div>
+{% endif %}
+{% if notes %}
+<div><strong>Notes from reading the PDF (first upload):</strong>
+  <ul>{% for item in notes %}<li>{{ item }}</li>{% endfor %}</ul>
+</div>
+{% endif %}
+{% if po_id and not line_count %}<p><strong>Line items not checked</strong></p>{% endif %}
 <p>You can save an incomplete draft. All checks run when you submit.</p>
 <form method="post" action="{{ action }}">
   <input type="hidden" name="csrf_token" value="{{ csrf_token }}">
   {% if version %}<input type="hidden" name="version" value="{{ version }}">{% endif %}
-  <p><label>PO number<br><input name="po_number" value="{{ typed.po_number }}"></label></p>
-  <p><label>PO date (DD-MM-YYYY)<br><input name="po_date" value="{{ typed.po_date }}"></label></p>
-  <p><label>Vendor name<br><input name="vendor_name" value="{{ typed.vendor_name }}"></label></p>
-  <p><label>PO total<br><input name="document_total" value="{{ typed.document_total }}"></label></p>
+  <p><label>PO number<br><input name="po_number" value="{{ typed.po_number }}"{% if "po_number" in bad %} class="bad" aria-invalid="true"{% endif %}></label></p>
+  <p><label>PO date (DD-MM-YYYY)<br><input name="po_date" value="{{ typed.po_date }}"{% if "po_date" in bad %} class="bad" aria-invalid="true"{% endif %}></label></p>
+  <p><label>Vendor name<br><input name="vendor_name" value="{{ typed.vendor_name }}"{% if "vendor_name" in bad %} class="bad" aria-invalid="true"{% endif %}></label></p>
+  <p><label>PO total<br><input name="document_total" value="{{ typed.document_total }}"{% if "document_total" in bad %} class="bad" aria-invalid="true"{% endif %}></label></p>
   <div class="scroll">
   <table>
     <tr><th>SKU</th><th>Description</th><th>Quantity</th><th>Unit price</th><th>Line total</th></tr>
     {% for row in rows %}
+    {% set loop_row = loop.index %}
     <tr>
       <td><input name="sku" value="{{ row.sku }}" aria-label="SKU"></td>
       <td><input name="description" value="{{ row.description }}" aria-label="Description"></td>
-      <td><input name="quantity" value="{{ row.quantity }}" aria-label="Quantity"></td>
-      <td><input name="unit_price" value="{{ row.unit_price }}" aria-label="Unit price"></td>
-      <td><input name="line_total" value="{{ row.line_total }}" aria-label="Line total"></td>
+      <td><input name="quantity" value="{{ row.quantity }}" aria-label="Quantity"{% if (loop_row ~ ".quantity") in bad %} class="bad" aria-invalid="true"{% endif %}></td>
+      <td><input name="unit_price" value="{{ row.unit_price }}" aria-label="Unit price"{% if (loop_row ~ ".unit_price") in bad %} class="bad" aria-invalid="true"{% endif %}></td>
+      <td><input name="line_total" value="{{ row.line_total }}" aria-label="Line total"{% if (loop_row ~ ".line_total") in bad %} class="bad" aria-invalid="true"{% endif %}></td>
     </tr>
     {% endfor %}
   </table>

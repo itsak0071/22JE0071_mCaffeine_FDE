@@ -23,6 +23,7 @@ from app.services.checks import submit_problems
 
 logger = logging.getLogger("app.workflow")
 EDITABLE = ("DRAFT", "REJECTED")
+DUPLICATE = "This PO number already exists."
 HEADER = ("po_number", "po_date", "vendor_name", "document_total_paise")
 
 
@@ -46,7 +47,7 @@ def _flush_unique(session: Session) -> None:
         session.rollback()
         if exc.orig.diag.constraint_name == "purchase_orders_po_number_key":
             # Deliberately says nothing about whose PO has this number.
-            raise HTTPException(409, "This PO number already exists.") from None
+            raise HTTPException(409, DUPLICATE) from None
         raise
 
 
@@ -55,9 +56,16 @@ def _add_lines(session: Session, po_id: int, lines: list[dict]) -> None:
         session.add(LineItem(po_id=po_id, position=position, **values))
 
 
-def create_po(session: Session, user: User, header: dict, lines: list[dict]) -> int:
+def create_po(
+    session: Session,
+    user: User,
+    header: dict,
+    lines: list[dict],
+    source: dict | None = None,
+) -> int:
+    """source holds what an upload adds: the file and how the values were read."""
     require_creator(user)
-    po = PurchaseOrder(creator_id=user.id, status="DRAFT", **header)
+    po = PurchaseOrder(creator_id=user.id, status="DRAFT", **header, **(source or {}))
     session.add(po)
     _flush_unique(session)
     _add_lines(session, po.id, lines)
