@@ -1,0 +1,286 @@
+"""Purchase order pages. Each route gets the user first, then calls access.py."""
+
+from types import SimpleNamespace
+
+from fastapi import APIRouter, Depends, HTTPException, Request
+from fastapi.responses import RedirectResponse
+from sqlalchemy import select
+from sqlalchemy.orm import Session
+from starlette.datastructures import FormData
+
+from app.access import (
+    csrf_user,
+    current_user,
+    get_visible_po,
+    is_owner,
+    require_creator,
+    require_owner,
+    visible_pos_query,
+)
+from app.db import get_session
+from app.models import History, PurchaseOrder, User
+from app.routes.auth import form_data
+from app.services import workflow
+from app.services.checks import (
+    line_total_calculated,
+    parse_date,
+    parse_money,
+    parse_quantity,
+    submit_problems,
+)
+from app.web import page
+
+router = APIRouter()
+LINE_FIELDS = ("sku", "description", "quantity", "unit_price", "line_total")
+MAX_LINES = 100
+
+
+def clean(value: object) -> str:
+    return str(value or "").replace("\x00", "").strip()[:500]
+
+
+def read_form(form: FormData) -> tuple[dict, list[dict], list[str], dict, list[dict]]:
+    """Turn typed text into database values. Also return the text to redisplay."""
+    errors: list[str] = []
+
+    def read(label, text, parser):
+        if not text:
+            return None
+        try:
+            return parser(text)
+        except ValueError as exc:
+            errors.append(f"{label} {exc}.")
+            return None
+
+    typed = {
+        name: clean(form.get(name))
+        for name in ("po_number", "po_date", "vendor_name", "document_total")
+    }
+    header = {
+        "po_number": typed["po_number"].upper() or None,
+        "po_date": read("PO date", typed["po_date"], parse_date),
+        "vendor_name": typed["vendor_name"] or None,
+        "document_total_paise": read("PO total", typed["document_total"], parse_money),
+    }
+
+    columns = [form.getlist(name) for name in LINE_FIELDS]
+    count = max(len(column) for column in columns)
+    if count > MAX_LINES:
+        raise HTTPException(400, f"A PO can have at most {MAX_LINES} lines.")
+    lines, typed_lines = [], []
+    for index in range(count):
+        row = {
+            name: clean(column[index]) if index < len(column) else ""
+            for name, column in zip(LINE_FIELDS, columns)
+        }
+        if not any(row.values()):
+            continue
+        typed_lines.append(row)
+        label = f"Line {len(typed_lines)}"
+        lines.append(
+            {
+                "sku": row["sku"] or None,
+                "description": row["description"] or None,
+                "quantity": read(
+                    f"{label} quantity", row["quantity"], parse_quantity
+                ),
+                "unit_price_paise": read(
+                    f"{label} price", row["unit_price"], parse_money
+                ),
+                "line_total_paise": read(
+                    f"{label} total", row["line_total"], parse_money
+                ),
+            }
+        )
+    return header, lines, errors, typed, typed_lines
+
+
+def read_version(form: FormData) -> int:
+    value = str(form.get("version", ""))
+    if not (value.isascii() and value.isdigit() and len(value) < 10):
+        raise HTTPException(400, "The version field is missing or invalid.")
+    return int(value)
+
+
+def plain_amount(paise: int | None) -> str:
+    return "" if paise is None else f"{paise // 100}.{paise % 100:02d}"
+
+
+def show_form(request, user, action, typed, lines, version=None, error=None, code=200):
+    blank = dict.fromkeys(LINE_FIELDS, "")
+    rows = lines + [blank] * max(3, 8 - len(lines))
+    return page(
+        request,
+        "form.html",
+        status_code=code,
+        user=user,
+        action=action,
+        typed=typed,
+        rows=rows,
+        version=version,
+        error=error,
+    )
+
+
+@router.get("/pos")
+def list_pos(
+    request: Request,
+    user: User = Depends(current_user),
+    session: Session = Depends(get_session),
+):
+    query = visible_pos_query(user).order_by(PurchaseOrder.id.desc())
+    return page(request, "list.html", user=user, pos=session.scalars(query).all())
+
+
+@router.get("/pos/new")
+def new_po(request: Request, user: User = Depends(current_user)):
+    require_creator(user)
+    return show_form(request, user, "/pos", {}, [])
+
+
+@router.post("/pos")
+def create_po(
+    request: Request,
+    user: User = Depends(csrf_user),
+    form: FormData = Depends(form_data),
+    session: Session = Depends(get_session),
+):
+    require_creator(user)
+    header, lines, errors, typed, typed_lines = read_form(form)
+    user_view = SimpleNamespace(username=user.username, is_creator=user.is_creator)
+    if not errors:
+        try:
+            po_id = workflow.create_po(session, user, header, lines)
+            return RedirectResponse(f"/pos/{po_id}", status_code=303)
+        except HTTPException as exc:
+            if exc.status_code != 409:
+                raise
+            return show_form(
+                request, user_view, "/pos", typed, typed_lines,
+                error=exc.detail, code=409,
+            )
+    return show_form(
+        request, user_view, "/pos", typed, typed_lines,
+        error=" ".join(errors), code=400,
+    )
+
+
+@router.get("/pos/{po_id}")
+def view_po(
+    po_id: int,
+    request: Request,
+    user: User = Depends(current_user),
+    session: Session = Depends(get_session),
+):
+    po = get_visible_po(session, user, po_id)
+    lines = workflow.load_lines(session, po.id)
+    history = session.execute(
+        select(History, User.username)
+        .join(User, User.id == History.actor_id)
+        .where(History.po_id == po.id)
+        .order_by(History.id)
+    ).all()
+    editable = is_owner(user, po) and po.status in workflow.EDITABLE
+    # Buttons are only hidden here for tidiness. The POST routes enforce the rules.
+    can_decide = (
+        user.is_approver and po.status == "SUBMITTED" and po.creator_id != user.id
+    )
+    return page(
+        request,
+        "detail.html",
+        user=user,
+        po=po,
+        lines=lines,
+        history=history,
+        creator=session.get(User, po.creator_id).username,
+        calculated=line_total_calculated(lines),
+        problems=submit_problems(po, lines),
+        editable=editable,
+        can_decide=can_decide,
+    )
+
+
+@router.get("/pos/{po_id}/edit")
+def edit_page(
+    po_id: int,
+    request: Request,
+    user: User = Depends(current_user),
+    session: Session = Depends(get_session),
+):
+    po = get_visible_po(session, user, po_id)
+    require_owner(user, po)
+    if po.status not in workflow.EDITABLE:
+        raise HTTPException(409, f"Not allowed while the PO is {po.status}.")
+    typed = {
+        "po_number": po.po_number or "",
+        "po_date": po.po_date.strftime("%d-%m-%Y") if po.po_date else "",
+        "vendor_name": po.vendor_name or "",
+        "document_total": plain_amount(po.document_total_paise),
+    }
+    lines = [
+        {
+            "sku": line.sku or "",
+            "description": line.description or "",
+            "quantity": "" if line.quantity is None else f"{line.quantity.normalize():f}",
+            "unit_price": plain_amount(line.unit_price_paise),
+            "line_total": plain_amount(line.line_total_paise),
+        }
+        for line in workflow.load_lines(session, po.id)
+    ]
+    return show_form(request, user, f"/pos/{po.id}", typed, lines, po.version)
+
+
+@router.post("/pos/{po_id}")
+def save_po(
+    po_id: int,
+    request: Request,
+    user: User = Depends(csrf_user),
+    form: FormData = Depends(form_data),
+    session: Session = Depends(get_session),
+):
+    # Permission is checked before the typed values are looked at.
+    require_owner(user, get_visible_po(session, user, po_id))
+    version = read_version(form)
+    header, lines, errors, typed, typed_lines = read_form(form)
+    if errors:
+        return show_form(
+            request, user, f"/pos/{po_id}", typed, typed_lines, version,
+            error=" ".join(errors), code=400,
+        )
+    workflow.edit_po(session, user, po_id, version, header, lines)
+    return RedirectResponse(f"/pos/{po_id}", status_code=303)
+
+
+@router.post("/pos/{po_id}/submit")
+def submit(
+    po_id: int,
+    user: User = Depends(csrf_user),
+    form: FormData = Depends(form_data),
+    session: Session = Depends(get_session),
+):
+    workflow.submit_po(session, user, po_id, read_version(form))
+    return RedirectResponse(f"/pos/{po_id}", status_code=303)
+
+
+@router.post("/pos/{po_id}/approve")
+def approve(
+    po_id: int,
+    user: User = Depends(csrf_user),
+    form: FormData = Depends(form_data),
+    session: Session = Depends(get_session),
+):
+    remark = clean(form.get("remark"))
+    workflow.decide_po(session, user, po_id, read_version(form), True, remark)
+    return RedirectResponse(f"/pos/{po_id}", status_code=303)
+
+
+@router.post("/pos/{po_id}/reject")
+def reject(
+    po_id: int,
+    user: User = Depends(csrf_user),
+    form: FormData = Depends(form_data),
+    session: Session = Depends(get_session),
+):
+    remark = clean(form.get("remark"))
+    workflow.decide_po(session, user, po_id, read_version(form), False, remark)
+    return RedirectResponse(f"/pos/{po_id}", status_code=303)

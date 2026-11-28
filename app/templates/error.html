@@ -1,0 +1,6 @@
+{% extends "base.html" %}
+{% block content %}
+<h1>Error {{ code }}</h1>
+<p class="error">{{ message }}</p>
+<p><a href="{% if code == 401 %}/login{% else %}/pos{% endif %}">{% if code == 401 %}Log in{% else %}Back to purchase orders{% endif %}</a></p>
+{% endblock %}

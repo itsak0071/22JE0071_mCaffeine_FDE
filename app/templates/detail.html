@@ -1,0 +1,60 @@
+{% extends "base.html" %}
+{% block content %}
+<h1>PO {{ po.po_number or "(no number yet)" }}: {{ po.status }}</h1>
+<p>Created by {{ creator }}. Entry method: {{ po.extraction_method }}.</p>
+<p>Date: {{ po.po_date | day }}<br>Vendor: {{ po.vendor_name or "-" }}<br>
+PO total: <strong>{{ po.document_total_paise | money }}</strong></p>
+<div class="scroll">
+<table>
+  <tr><th>#</th><th>SKU</th><th>Description</th><th>Quantity</th><th>Unit price</th><th>Line total</th></tr>
+  {% for line in lines %}
+  <tr>
+    <td>{{ line.position }}</td><td>{{ line.sku or "-" }}</td><td>{{ line.description or "-" }}</td>
+    <td>{{ "-" if line.quantity is none else "{:f}".format(line.quantity.normalize()) }}</td>
+    <td>{{ line.unit_price_paise | money }}</td><td>{{ line.line_total_paise | money }}</td>
+  </tr>
+  {% endfor %}
+</table>
+</div>
+{% if not lines %}<p><strong>Line items not checked</strong></p>
+{% elif calculated is not none %}<p>Sum of line totals: {{ calculated | money }}</p>{% endif %}
+
+{% if editable %}
+  {% if problems %}
+  <div class="error"><strong>Fix these before submitting:</strong>
+    <ul>{% for item in problems %}<li>{{ item }}</li>{% endfor %}</ul>
+  </div>
+  {% endif %}
+  <p><a href="/pos/{{ po.id }}/edit">Edit</a></p>
+  <form method="post" action="/pos/{{ po.id }}/submit">
+    <input type="hidden" name="csrf_token" value="{{ csrf_token }}">
+    <input type="hidden" name="version" value="{{ po.version }}">
+    <button>{% if po.status == "REJECTED" %}Resubmit{% else %}Submit{% endif %}</button>
+  </form>
+{% endif %}
+
+{% if can_decide %}
+  <h2>Decision</h2>
+  <form method="post" action="/pos/{{ po.id }}/approve">
+    <input type="hidden" name="csrf_token" value="{{ csrf_token }}">
+    <input type="hidden" name="version" value="{{ po.version }}">
+    <button>Approve</button>
+  </form>
+  <form method="post" action="/pos/{{ po.id }}/reject">
+    <input type="hidden" name="csrf_token" value="{{ csrf_token }}">
+    <input type="hidden" name="version" value="{{ po.version }}">
+    <p><label>Rejection reason<br><textarea name="remark" required maxlength="500"></textarea></label></p>
+    <button>Reject</button>
+  </form>
+{% endif %}
+
+<h2>History</h2>
+<table>
+  <tr><th>Who</th><th>Action</th><th>Time (set by server)</th><th>Remark</th></tr>
+  {% for event, username in history %}
+  <tr><td>{{ username }}</td><td>{{ event.action }}</td><td>{{ event.created_at | moment }}</td><td>{{ event.remark or "-" }}</td></tr>
+  {% else %}
+  <tr><td colspan="4">No actions yet.</td></tr>
+  {% endfor %}
+</table>
+{% endblock %}

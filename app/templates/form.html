@@ -1,0 +1,30 @@
+{% extends "base.html" %}
+{% block content %}
+<h1>{% if version %}Edit purchase order{% else %}New purchase order{% endif %}</h1>
+{% if error %}<p class="error">{{ error }}</p>{% endif %}
+<p>You can save an incomplete draft. All checks run when you submit.</p>
+<form method="post" action="{{ action }}">
+  <input type="hidden" name="csrf_token" value="{{ csrf_token }}">
+  {% if version %}<input type="hidden" name="version" value="{{ version }}">{% endif %}
+  <p><label>PO number<br><input name="po_number" value="{{ typed.po_number }}"></label></p>
+  <p><label>PO date (DD-MM-YYYY)<br><input name="po_date" value="{{ typed.po_date }}"></label></p>
+  <p><label>Vendor name<br><input name="vendor_name" value="{{ typed.vendor_name }}"></label></p>
+  <p><label>PO total<br><input name="document_total" value="{{ typed.document_total }}"></label></p>
+  <div class="scroll">
+  <table>
+    <tr><th>SKU</th><th>Description</th><th>Quantity</th><th>Unit price</th><th>Line total</th></tr>
+    {% for row in rows %}
+    <tr>
+      <td><input name="sku" value="{{ row.sku }}" aria-label="SKU"></td>
+      <td><input name="description" value="{{ row.description }}" aria-label="Description"></td>
+      <td><input name="quantity" value="{{ row.quantity }}" aria-label="Quantity"></td>
+      <td><input name="unit_price" value="{{ row.unit_price }}" aria-label="Unit price"></td>
+      <td><input name="line_total" value="{{ row.line_total }}" aria-label="Line total"></td>
+    </tr>
+    {% endfor %}
+  </table>
+  </div>
+  <p>Save to get more blank rows.</p>
+  <button>Save</button>
+</form>
+{% endblock %}

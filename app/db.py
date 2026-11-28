@@ -1,9 +1,11 @@
 import os
 import re
+from collections.abc import Iterator
 from functools import lru_cache
 
 from sqlalchemy import create_engine
 from sqlalchemy.engine import Engine, make_url
+from sqlalchemy.orm import Session
 
 
 def redact(message: str) -> str:
@@ -25,8 +27,15 @@ def get_engine() -> Engine:
     url = make_url(value).set(drivername="postgresql+psycopg")
     return create_engine(
         url,
+        hide_parameters=True,  # keep submitted values out of error messages
         pool_pre_ping=True,  # test a pooled connection before using it
         pool_recycle=300,  # replace connections older than 5 minutes
         pool_timeout=10,  # max seconds to wait for a free pooled connection
         connect_args={"connect_timeout": 10},  # max seconds to open a connection
     )
+
+
+def get_session() -> Iterator[Session]:
+    """One database session per request. Uncommitted work is rolled back."""
+    with Session(get_engine()) as session:
+        yield session

@@ -1,0 +1,21 @@
+{% extends "base.html" %}
+{% block content %}
+<h1>Purchase orders</h1>
+<div class="scroll">
+<table>
+  <tr><th>PO</th><th>Number</th><th>Vendor</th><th>Date</th><th>Total</th><th>Status</th></tr>
+  {% for po in pos %}
+  <tr>
+    <td><a href="/pos/{{ po.id }}">Open #{{ po.id }}</a></td>
+    <td>{{ po.po_number or "-" }}</td>
+    <td>{{ po.vendor_name or "-" }}</td>
+    <td>{{ po.po_date | day }}</td>
+    <td>{{ po.document_total_paise | money }}</td>
+    <td>{{ po.status }}</td>
+  </tr>
+  {% else %}
+  <tr><td colspan="6">No purchase orders to show.</td></tr>
+  {% endfor %}
+</table>
+</div>
+{% endblock %}
