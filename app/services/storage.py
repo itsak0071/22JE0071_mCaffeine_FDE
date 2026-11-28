@@ -6,6 +6,7 @@ a signed link that expires quickly, after the access check in the route.
 
 import logging
 import os
+import re
 
 import httpx
 from fastapi import HTTPException
@@ -26,6 +27,27 @@ def _settings() -> tuple[str, str, str]:
     return url + "/storage/v1", key, bucket
 
 
+def _key_kind(key: str) -> str:
+    """Which sort of key is configured. Never returns any part of the value."""
+    if key.startswith("sb_secret_"):
+        return "secret"
+    if key.startswith("sb_publishable_"):
+        return "publishable (wrong key, use the secret key)"
+    return "legacy JWT" if key.startswith("eyJ") else "unrecognised"
+
+
+def _safe_reason(response: httpx.Response, key: str) -> str:
+    """Storage's own error text, with anything that looks like a key removed."""
+    try:
+        body = response.json()
+        text = f"{body.get('error')}: {body.get('message')}"
+    except (ValueError, AttributeError):
+        return "no readable reason"
+    text = text.replace(key, "***")
+    text = re.sub(r"(sb_[a-z]+_|eyJ|token=)\S*", "***", text)
+    return " ".join(text.split())[:200]
+
+
 def _post(url: str, key: str, **kwargs) -> httpx.Response:
     headers = {"apikey": key, **kwargs.pop("headers", {})}
     # Old-style service_role keys are JWTs and also need this header.
@@ -39,7 +61,12 @@ def _post(url: str, key: str, **kwargs) -> httpx.Response:
         logger.error("Storage request failed: %s", type(exc).__name__)
         raise HTTPException(502, "File storage did not respond. Try again.") from None
     if response.status_code >= 300:
-        logger.error("Storage request failed: HTTP %s", response.status_code)
+        logger.error(
+            "Storage request failed: HTTP %s, %s (key type: %s)",
+            response.status_code,
+            _safe_reason(response, key),
+            _key_kind(key),
+        )
         raise HTTPException(502, "File storage rejected the request. Try again.")
     return response
 
