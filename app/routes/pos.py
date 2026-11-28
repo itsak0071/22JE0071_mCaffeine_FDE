@@ -1,5 +1,6 @@
 """Purchase order pages. Each route gets the user first, then calls access.py."""
 
+import secrets
 from types import SimpleNamespace
 
 from fastapi import APIRouter, Depends, HTTPException, Request
@@ -20,7 +21,7 @@ from app.access import (
 from app.db import get_session
 from app.models import History, PurchaseOrder, User
 from app.routes.auth import form_data
-from app.services import workflow
+from app.services import storage, workflow
 from app.services.checks import (
     line_total_calculated,
     parse_date,
@@ -249,6 +250,63 @@ def save_po(
         )
     workflow.edit_po(session, user, po_id, version, header, lines)
     return RedirectResponse(f"/pos/{po_id}", status_code=303)
+
+
+def limit_upload(request: Request) -> None:
+    """Refuse a huge body before it is read. The file itself is checked again later."""
+    length = request.headers.get("content-length", "")
+    if not (length.isascii() and length.isdigit()):
+        raise HTTPException(411, "The upload size is missing.")
+    if int(length) > storage.MAX_PDF_BYTES + 64 * 1024:
+        raise HTTPException(413, "The PDF must be 5 MB or smaller.")
+
+
+def read_pdf(upload: object) -> tuple[bytes, str]:
+    if not getattr(upload, "filename", ""):
+        raise HTTPException(400, "Choose a PDF file.")
+    data = upload.file.read(storage.MAX_PDF_BYTES + 1)
+    if len(data) > storage.MAX_PDF_BYTES:
+        raise HTTPException(413, "The PDF must be 5 MB or smaller.")
+    # Look at the content. A file name or content type is easy to fake.
+    if not data.startswith(b"%PDF-"):
+        raise HTTPException(400, "That file is not a PDF.")
+    name = "".join(c for c in upload.filename if c.isprintable())
+    return data, name.replace("\\", "/").split("/")[-1][:200] or "document.pdf"
+
+
+@router.post("/pos/{po_id}/file", dependencies=[Depends(limit_upload)])
+def upload_file(
+    po_id: int,
+    user: User = Depends(csrf_user),
+    form: FormData = Depends(form_data),
+    session: Session = Depends(get_session),
+):
+    version = read_version(form)
+    po = get_visible_po(session, user, po_id)
+    workflow.check_can_attach(user, po, version)
+    data, name = read_pdf(form.get("file"))
+    session.rollback()  # hold no database transaction while the upload runs
+    # The storage name is random. Nothing the user typed is part of it.
+    key = f"po-{po_id}/{secrets.token_hex(16)}.pdf"
+    storage.upload_pdf(key, data)
+    workflow.attach_file(session, user, po_id, version, key, name)
+    return RedirectResponse(f"/pos/{po_id}", status_code=303)
+
+
+@router.get("/pos/{po_id}/file")
+def open_file(
+    po_id: int,
+    user: User = Depends(current_user),
+    session: Session = Depends(get_session),
+):
+    po = get_visible_po(session, user, po_id)  # 404 before any link is made
+    if not po.file_key:
+        raise HTTPException(404, "No PDF is attached to this PO.")
+    return RedirectResponse(
+        storage.signed_link(po.file_key),
+        status_code=303,
+        headers={"Cache-Control": "no-store", "Referrer-Policy": "no-referrer"},
+    )
 
 
 @router.post("/pos/{po_id}/submit")

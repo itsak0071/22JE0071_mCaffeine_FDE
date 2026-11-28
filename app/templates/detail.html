@@ -4,6 +4,9 @@
 <p>Created by {{ creator }}. Entry method: {{ po.extraction_method }}.</p>
 <p>Date: {{ po.po_date | day }}<br>Vendor: {{ po.vendor_name or "-" }}<br>
 PO total: <strong>{{ po.document_total_paise | money }}</strong></p>
+<p>Original PDF:
+{% if po.file_key %}<a href="/pos/{{ po.id }}/file" target="_blank" rel="noopener">Open {{ po.file_name }}</a>
+{% else %}not attached{% endif %}</p>
 <div class="scroll">
 <table>
   <tr><th>#</th><th>SKU</th><th>Description</th><th>Quantity</th><th>Unit price</th><th>Line total</th></tr>
@@ -26,6 +29,13 @@ PO total: <strong>{{ po.document_total_paise | money }}</strong></p>
   </div>
   {% endif %}
   <p><a href="/pos/{{ po.id }}/edit">Edit</a></p>
+  <form method="post" action="/pos/{{ po.id }}/file" enctype="multipart/form-data">
+    <input type="hidden" name="csrf_token" value="{{ csrf_token }}">
+    <input type="hidden" name="version" value="{{ po.version }}">
+    <p><label>{% if po.file_key %}Replace the PDF{% else %}Attach the PDF{% endif %} (5 MB limit)<br>
+    <input type="file" name="file" accept="application/pdf" required></label></p>
+    <button>Upload PDF</button>
+  </form>
   <form method="post" action="/pos/{{ po.id }}/submit">
     <input type="hidden" name="csrf_token" value="{{ csrf_token }}">
     <input type="hidden" name="version" value="{{ po.version }}">

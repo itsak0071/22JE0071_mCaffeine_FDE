@@ -16,6 +16,7 @@ logging.basicConfig(
     format="%(asctime)s %(levelname)s %(name)s: %(message)s",
 )
 logger = logging.getLogger("app")
+logging.getLogger("httpx").setLevel(logging.WARNING)  # keep storage URLs out of logs
 
 app = FastAPI(title="PO Approval Tool", docs_url=None, redoc_url=None, openapi_url=None)
 app.add_middleware(

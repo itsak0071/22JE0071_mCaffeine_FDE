@@ -66,6 +66,23 @@ def create_po(session: Session, user: User, header: dict, lines: list[dict]) -> 
     return po.id
 
 
+def check_can_attach(user: User, po: PurchaseOrder, version: int) -> None:
+    require_owner(user, po)
+    _require_state(po, EDITABLE, version)
+
+
+def attach_file(
+    session: Session, user: User, po_id: int, version: int, key: str, name: str
+) -> None:
+    # Checked again with the row locked: the PO may have moved during the upload.
+    po = get_visible_po(session, user, po_id, lock=True)
+    check_can_attach(user, po, version)
+    po.file_key, po.file_name = key, name
+    po.version += 1
+    session.commit()
+    logger.info("PDF attached to PO %s by user %s", po_id, user.id)
+
+
 def edit_po(
     session: Session,
     user: User,
