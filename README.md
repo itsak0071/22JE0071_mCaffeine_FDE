@@ -28,7 +28,7 @@ Done: Core A, Core B, and **Part 1 L1 and L2** for digital PDFs (header, total, 
 - **Line items:** rows after the SKU/Qty heading, built from word positions. An indented row without a rupee, Rs. or INR mark is joined to the description above. A row that does not fit is listed as a note, never guessed.
 - **Checks:** the same server checks run on the review form and again on submit. Failed fields are highlighted. What was read is also stored in `original_extraction`.
 - **Adding OCR:** render each unreadable page to an image, run Tesseract, and send the words and positions through the same parser and checks, saved with method `ocr`. OCR can confuse digits (0/8, 1/7) or drop decimal points. The sum checks catch many such errors, but not errors in a PO number, vendor or date, so a person must compare with the original.
-- **Samples:** 1 and 3 read with five lines each (3 is then refused as a duplicate once 1 exists), 2 is flagged because the lines do not add up, 4 goes to manual entry. Tested locally.
+- **Samples:** 1 and 3 read with five lines each (3 is then refused as a duplicate once 1 exists), 2 is flagged because the lines do not add up, 4 goes to manual entry. Tested locally and on the live app on 28-11-2026.
 
 ## How a request flows
 ```mermaid
