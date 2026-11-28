@@ -49,11 +49,13 @@ def _safe_reason(response: httpx.Response, key: str) -> str:
 
 
 def _post(url: str, key: str, **kwargs) -> httpx.Response:
-    headers = {"apikey": key, **kwargs.pop("headers", {})}
-    # Old-style service_role keys are JWTs and also need this header.
-    # New sb_secret_ keys must be sent as apikey only.
-    if key.startswith("eyJ"):
-        headers["Authorization"] = f"Bearer {key}"
+    # Storage requires both headers. For an sb_secret_ key, which is not a JWT,
+    # Supabase accepts Authorization only when it exactly matches apikey.
+    headers = {
+        "apikey": key,
+        "Authorization": f"Bearer {key}",
+        **kwargs.pop("headers", {}),
+    }
     try:
         response = httpx.post(url, headers=headers, timeout=15, **kwargs)
     except Exception as exc:
